@@ -142,21 +142,10 @@ spec:
             {{- end }}
             {{- /* Offline license (self-host enterprise): the secret-mounted
                    MCPG-issued token. The CP verifies it against the MCPG
-                   issuer keys built into it. The public-key values are
-                   deprecated; the CP ignores them and logs that it does. */}}
+                   issuer keys built into it. */}}
             {{- if .Values.license.secretRef }}
             - name: MCPG_CP_LICENSE_FILE
               value: {{ printf "/etc/mcpg/license/%s" .Values.license.secretKey | quote }}
-            {{- end }}
-            {{- if .Values.license.pubkeySecretRef }}
-            - name: MCPG_CP_LICENSE_PUBKEY_PEM
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.license.pubkeySecretRef }}
-                  key: {{ .Values.license.pubkeySecretKey }}
-            {{- else if .Values.license.pubkeyPem }}
-            - name: MCPG_CP_LICENSE_PUBKEY_PEM
-              value: {{ .Values.license.pubkeyPem | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

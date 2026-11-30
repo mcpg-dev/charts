@@ -212,11 +212,6 @@ license:
   secretRef: ""
   # Key within that Secret that holds the token.
   secretKey: "license.jwt"
-  # Deprecated and ignored: no verification key is configured any more.
-  # The CP logs a warning when one is set; remove these.
-  pubkeyPem: ""
-  pubkeySecretRef: ""
-  pubkeySecretKey: "pubkey.pem"
 
 # -----------------------------------------------------------------------------
 # Service.

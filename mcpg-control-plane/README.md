@@ -76,8 +76,8 @@ running community. An expired license warns from 30 days before expiry,
 keeps its plan for 14 days after, and then the CP runs the community tier
 — expiry never refuses boot. Rotation/renewal is restart-driven — update
 the Secret and restart the Deployment
-(`kubectl rollout restart deploy/<name>`). `license.pubkeyPem` /
-`license.pubkeySecretRef` are deprecated and ignored.
+(`kubectl rollout restart deploy/<name>`). No verification key is
+configured: the CP trusts only the MCPG issuer keys built into it.
 
 ## Database modes
 
@@ -117,7 +117,6 @@ common knobs are:
 | `auth.mode`             | `none`                              | `none` / `oidc` / `mock`.                                     |
 | `auth.oidc.*`           | unset                               | OIDC issuer, client id, client secret (Secret-injected).      |
 | `license.secretRef`     | unset                               | Existing Secret with the offline license JWT (self-host enterprise). |
-| `license.pubkeyPem` / `license.pubkeySecretRef` | unset       | Deprecated and ignored: the CP trusts only the MCPG issuer keys built into it. |
 | `persistence.enabled`   | `false`                             | PVC for SQLite when no Postgres is configured.                |
 | `ingress.enabled`       | `false`                             | Standard Ingress for the HTTP UI.                             |
 | `postgresql.enabled`    | `false`                             | Bundle Bitnami Postgres sub-chart.                            |
