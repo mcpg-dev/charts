@@ -175,6 +175,10 @@ spec:
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           volumeMounts:
+            # The Sigstore trust root download keeps its TUF metadata in a
+            # temporary directory, and the root filesystem is read-only.
+            - name: tmp
+              mountPath: /tmp
             {{- if .Values.webhook.enabled }}
             - name: webhook-tls
               mountPath: /var/run/operator/tls
@@ -186,6 +190,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
         {{- if .Values.webhook.enabled }}
         - name: webhook-tls
           secret:
