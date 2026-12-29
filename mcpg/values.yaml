@@ -455,6 +455,15 @@ redis:
 
   # ---- Subchart values (bitnami/redis) ----
   # Override any bitnami/redis value here. Common overrides:
+  image:
+    # The docker.io/bitnami tags are gone; bitnamilegacy keeps them, frozen.
+    # Point at your own mirror for anything long-lived.
+    repository: bitnamilegacy/redis
+  global:
+    security:
+      # The subchart refuses each repository that it does not know,
+      # bitnamilegacy included.
+      allowInsecureImages: true
   architecture: standalone
   auth:
     # Auth ON by default (W-24): the bundled Redis generates a password

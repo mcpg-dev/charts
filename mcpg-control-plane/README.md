@@ -15,36 +15,69 @@ This chart pairs with:
 The chart is published to `oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane`.
 The charts are release candidates (`0.1.0-rc.N`), so always pass `--version`:
 
+<!-- install-test -->
 ```bash
 helm install cp oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version>
+```
 
+```bash
 kubectl port-forward svc/cp-mcpg-control-plane 7843:7843
 open http://localhost:7843
 ```
 
-For the full stack (operator + CP), install the operator chart in
-the same release namespace:
+This is an installation to try the control plane: one replica, SQLite on an
+`emptyDir` that goes with the pod, and no sign-in. Without a sign-in every
+request is a platform admin. The HTTP listener therefore binds `127.0.0.1` in
+the pod, and only `kubectl port-forward` reaches it. Gateways reach the gRPC
+port through the Service as usual.
+
+The [`mcpg-operator`](../mcpg-operator/) chart is a separate installation with
+its own `--version` and its own requirements; see its README.
+
+## First production step: a sign-in and a database
+
+Register a client at your identity provider with the redirect URI
+`https://cp.example.com/auth/callback`, and put its secret in the cluster:
 
 ```bash
-helm install mcpg-operator oci://ghcr.io/mcpg-dev/charts/mcpg-operator --version <chart-version>
-helm install cp            oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version>
+kubectl create secret generic cp-oidc --from-literal=client_secret='<client-secret>'
+
+helm install cp oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version> \
+  --set cp.externalUrl=https://cp.example.com \
+  --set auth.mode=oidc \
+  --set auth.oidc.issuer=https://login.example.com \
+  --set auth.oidc.clientId=mcpg-cp \
+  --set auth.oidc.existingSecret=cp-oidc \
+  --set postgresql.enabled=true \
+  --set ingress.enabled=true \
+  --set 'ingress.hosts[0].host=cp.example.com' \
+  --set 'ingress.hosts[0].paths[0].path=/' \
+  --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
+  --set 'ingress.tls[0].hosts[0]=cp.example.com' \
+  --set 'ingress.tls[0].secretName=cp-tls'
 ```
 
-The two charts version independently, so each takes its own `--version`.
+`cp-tls` is a TLS Secret for the host. With a sign-in the HTTP listener binds
+the pod address, so the Service and the Ingress reach it.
 
-That single command spins up a Tier-0 wedge install — single replica,
-SQLite on the pod's ephemeral filesystem, no auth (loopback only).
-Production knobs are below.
+To try the bundled Postgres without a sign-in:
+
+<!-- install-test -->
+```bash
+helm install cp oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version> \
+  --set postgresql.enabled=true
+```
 
 ## Production checklist
 
 - [ ] **Persistence** — `--set persistence.enabled=true` for SQLite,
       OR `--set postgresql.enabled=true` to run on Bitnami's
       Postgres sub-chart, OR `--set externalDatabase.enabled=true`
-      for an existing managed Postgres.
+      for an existing managed Postgres (see
+      [The second database role](#the-second-database-role)).
 - [ ] **Auth** — `--set auth.mode=oidc` plus
-      `auth.oidc.{issuer,clientId,clientSecret}`. Otherwise anyone
-      reachable on the HTTP port can mint enrollment tokens.
+      `auth.oidc.{issuer,clientId,clientSecret}`. The chart refuses an
+      Ingress or a ServiceMonitor without it.
 - [ ] **Ingress** — `--set ingress.enabled=true` with TLS at the
       ingress; the cp-server itself runs HTTP-only, by design.
 - [ ] **gRPC TLS** — `--set cp.grpcTls=true` so gateway agents
@@ -61,8 +94,8 @@ issued it (no cloud round-trip):
 ```bash
 kubectl create secret generic mcpg-license --from-file=license.jwt=acme.lic
 
-helm upgrade cp ./helm/charts/mcpg-control-plane \
-  --set license.secretRef=mcpg-license
+helm upgrade cp oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version> \
+  --reset-then-reuse-values --set license.secretRef=mcpg-license
 ```
 
 The chart mounts the Secret read-only and sets `MCPG_CP_LICENSE_FILE`.
@@ -95,6 +128,35 @@ binary only ever reads the complete DSN. Passwords containing `$(`, `)` or
 characters needing URL-encoding should be delivered via a full `cp.dbUrl`
 instead.
 
+### The second database role
+
+The tables have row-level security per organization. When the main role is a
+normal owner of the tables, a few reads that cross organizations (the use of an
+enrollment token, the lookup at a sign-in) need a second role with `BYPASSRLS`.
+Without it the log says `RLS MISCONFIG`, and enrollment and sign-in fail.
+
+- **`postgresql.enabled=true`:** the chart makes the role `mcpg_bg` when the
+  database starts for the first time, and sets `MCPG_CP_BG_DB_URL`.
+- **`externalDatabase` or `cp.dbUrl`:** make the role and pass its URL:
+
+  ```sql
+  CREATE ROLE mcpg_bg LOGIN NOSUPERUSER BYPASSRLS PASSWORD '<password>';
+  GRANT <main role> TO mcpg_bg;
+  ```
+
+  ```yaml
+  extraEnv:
+    - name: MCPG_CP_BG_DB_URL
+      valueFrom:
+        secretKeyRef: { name: cp-bg-db, key: url }
+  ```
+
+A release with `postgresql.enabled=true` from a chart before `0.1.0-rc.42` has
+a database without `mcpg_bg`, and the first-start scripts do not run again.
+Before the upgrade, run the two SQL lines as the user `postgres` in that
+database, with the password of the main role (the key `password` of the Secret
+`<release>-postgresql`).
+
 ## Values reference
 
 See [`values.yaml`](./values.yaml) for the full set; the most
@@ -114,7 +176,8 @@ common knobs are:
 | `cp.externalUrl`        | `http://localhost:7843`             | Used in enrollment URLs and OIDC redirect URI.                |
 | `cp.grpcTls`            | `false`                             | Turn on gRPC TLS (agent ↔ CP).                                |
 | `cp.grpcMtls`           | `false`                             | Require client certs on gRPC. Implies `grpcTls`.              |
-| `auth.mode`             | `none`                              | `none` / `oidc` / `mock`.                                     |
+| `auth.mode`             | `none`                              | `none` / `oidc` / `mock`. With `none` and `mock` the HTTP listener binds `127.0.0.1` in the pod. |
+| `cp.allowUnauthenticatedExposure` | `false`                   | Put the HTTP listener on the pod address without a sign-in. Everybody who reaches the Service is then a platform admin. |
 | `auth.oidc.*`           | unset                               | OIDC issuer, client id, client secret (Secret-injected).      |
 | `license.secretRef`     | unset                               | Existing Secret with the offline license JWT (self-host enterprise). |
 | `persistence.enabled`   | `false`                             | PVC for SQLite when no Postgres is configured.                |
@@ -137,7 +200,8 @@ SQLite is pod-local and single-writer: the chart **fails to render**
 `postgresql.enabled`, or `externalDatabase.enabled` is set.
 
 ```bash
-helm upgrade cp ./helm/charts/mcpg-control-plane \
+helm upgrade cp oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version> \
+  --reset-then-reuse-values \
   --set replicaCount=3 \
   --set externalDatabase.enabled=true \
   --set externalDatabase.host=pg.internal \
@@ -156,7 +220,8 @@ out of rendered manifests), the chart cannot detect it at render time —
 set `cp.assumeExternalDbUrl=true` to pass the guard:
 
 ```bash
-helm upgrade cp ./helm/charts/mcpg-control-plane \
+helm upgrade cp oci://ghcr.io/mcpg-dev/charts/mcpg-control-plane --version <chart-version> \
+  --reset-then-reuse-values \
   --set replicaCount=2 \
   --set cp.assumeExternalDbUrl=true \
   --set 'extraEnvFrom[0].secretRef.name=cp-db-env'   # provides MCPG_CP_DB_URL

@@ -4,6 +4,11 @@
 {{- if and (gt (int .Values.replicaCount) 1) (not (include "mcpg-cp.sharedDb" .)) }}
 {{- fail "replicaCount > 1 requires a shared Postgres — set cp.dbUrl (postgres://…), postgresql.enabled, or externalDatabase.enabled; or set cp.assumeExternalDbUrl=true when the Postgres DSN is delivered via extraEnv/extraEnvFrom. SQLite is single-replica only." }}
 {{- end }}
+{{- /* Nothing outside the pod reaches a loopback listener, so these two would
+       render objects that can never work. */}}
+{{- if and (include "mcpg-cp.httpLoopback" .) (or .Values.ingress.enabled .Values.serviceMonitor.enabled) }}
+{{- fail (printf "%s needs a sign-in: with auth.mode=%s the HTTP listener binds 127.0.0.1 and only kubectl port-forward reaches it. Set auth.mode=oidc with auth.oidc.*; or, on a private network where everybody may be a platform admin, set cp.allowUnauthenticatedExposure=true." (ternary "ingress.enabled" "serviceMonitor.enabled" .Values.ingress.enabled) .Values.auth.mode) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -67,7 +72,11 @@ spec:
               protocol: TCP
           env:
             - name: MCPG_CP_BIND_HTTP
-              value: "0.0.0.0:{{ .Values.service.http.targetPort }}"
+              value: "{{ ternary "127.0.0.1" "0.0.0.0" (not (empty (include "mcpg-cp.httpLoopback" .))) }}:{{ .Values.service.http.targetPort }}"
+            {{- if .Values.cp.allowUnauthenticatedExposure }}
+            - name: MCPG_CP_ALLOW_UNAUTHENTICATED_EXPOSURE
+              value: "true"
+            {{- end }}
             - name: MCPG_CP_BIND_GRPC
               value: "0.0.0.0:{{ .Values.service.grpc.targetPort }}"
             {{- /* An empty externalUrl / auth.mode means the value is
@@ -93,15 +102,19 @@ spec:
                   name: {{ .Values.externalDatabase.existingSecret }}
                   key: {{ .Values.externalDatabase.existingSecretKey }}
             {{- end }}
-            {{- if or .Values.cp.dbUrl .Values.postgresql.enabled .Values.externalDatabase.enabled .Values.persistence.enabled }}
-            {{- /* Emit only when a DB (or the sqlite-PVC self-host default) is
-                   configured by the chart. A container `env` entry always beats
-                   `envFrom`, so emitting this unconditionally would shadow a
-                   Postgres DSN delivered via `extraEnvFrom` with the sqlite
-                   fallback. When none of these is set the operator supplies
-                   MCPG_CP_DB_URL via extraEnv/extraEnvFrom (managed path). */}}
+            {{- if or .Values.cp.dbUrl .Values.postgresql.enabled .Values.externalDatabase.enabled (include "mcpg-cp.localSqlite" .) }}
+            {{- /* Emit only when the chart knows the database. A container
+                   `env` entry always beats `envFrom`, so emitting this
+                   unconditionally would shadow a Postgres DSN delivered via
+                   `extraEnvFrom` with the sqlite fallback. */}}
             - name: MCPG_CP_DB_URL
               value: {{ include "mcpg-cp.dbUrl" . | quote }}
+            {{- end }}
+            {{- /* The bundled Postgres makes a second role for the reads that
+                   cross organizations (postgresql.primary.initdb.scripts). */}}
+            {{- if and .Values.postgresql.enabled (not .Values.cp.dbUrl) (not (contains " MCPG_CP_BG_DB_URL " (include "mcpg-cp.extraEnvNames" .))) }}
+            - name: MCPG_CP_BG_DB_URL
+              value: "postgresql://mcpg_bg:$(MCPG_CP_DB_PASSWORD)@{{ .Release.Name }}-postgresql:5432/{{ .Values.postgresql.auth.database }}"
             {{- end }}
             {{- if .Values.auth.mode }}
             - name: MCPG_CP_AUTH_MODE
@@ -163,13 +176,13 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           livenessProbe:
-            {{- toYaml .Values.livenessProbe | nindent 12 }}
+            {{- include "mcpg-cp.probe" (dict "probe" .Values.livenessProbe "root" $) | nindent 12 }}
           readinessProbe:
-            {{- toYaml .Values.readinessProbe | nindent 12 }}
+            {{- include "mcpg-cp.probe" (dict "probe" .Values.readinessProbe "root" $) | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            {{- if and .Values.persistence.enabled (not .Values.postgresql.enabled) (not .Values.externalDatabase.enabled) (not .Values.cp.dbUrl) }}
+            {{- if include "mcpg-cp.localSqlite" . }}
             - name: data
               mountPath: /var/lib/mcpg-cp
             {{- end }}
@@ -185,10 +198,14 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        {{- if and .Values.persistence.enabled (not .Values.postgresql.enabled) (not .Values.externalDatabase.enabled) (not .Values.cp.dbUrl) }}
+        {{- if include "mcpg-cp.localSqlite" . }}
         - name: data
+          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ include "mcpg-cp.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
         {{- end }}
         {{- if .Values.license.secretRef }}
         - name: license

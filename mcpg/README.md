@@ -6,29 +6,48 @@ Production-grade Helm chart for deploying the [Model Context Protocol Gateway](h
 
 - Kubernetes 1.26+
 - Helm 3.x
-- Container image built from `apps/gateway/Dockerfile`
 
 ## Install
 
+Take `<chart-version>` from the chart's newest release in
+[mcpg-dev/charts](https://github.com/mcpg-dev/charts/releases).
+
+One replica (quick start):
+
+<!-- install-test -->
 ```bash
-# Add dependencies (first time only)
-cd helm/charts/mcpg && helm dependency build
+helm install mcpg oci://ghcr.io/mcpg-dev/charts/mcpg --version <chart-version>
+```
 
-# Single-instance (quick start)
-helm install mcpg ./helm/charts/mcpg
+More than one replica needs a coordinator plugin, and the coordinators need an
+Enterprise licence. The next two examples declare a deployment that is not for
+production, which needs no licence. In production, leave out that line and give
+the gateway your licence with `extraConfig.license`.
 
-# Multi-instance with bundled NATS
-helm install mcpg ./helm/charts/mcpg \
+Three replicas with the bundled NATS:
+
+<!-- install-test -->
+```bash
+helm install mcpg oci://ghcr.io/mcpg-dev/charts/mcpg --version <chart-version> \
   --set replicaCount=3 \
-  --set nats.enabled=true
+  --set nats.enabled=true \
+  --set extraConfig.license.non_production_use=true
+```
 
-# Multi-instance with bundled Redis
-helm install mcpg ./helm/charts/mcpg \
+Three replicas with the bundled Redis:
+
+<!-- install-test -->
+```bash
+helm install mcpg oci://ghcr.io/mcpg-dev/charts/mcpg --version <chart-version> \
   --set replicaCount=3 \
-  --set redis.enabled=true
+  --set redis.enabled=true \
+  --set extraConfig.license.non_production_use=true
+```
 
-# From a values file
-helm install mcpg ./helm/charts/mcpg -f my-values.yaml
+From a values file:
+
+```bash
+helm install mcpg oci://ghcr.io/mcpg-dev/charts/mcpg --version <chart-version> -f my-values.yaml
 ```
 
 ## Upgrade

@@ -2,19 +2,22 @@ Thanks for installing {{ .Chart.Name }} {{ .Chart.Version }}.
 
 Auth mode: {{ .Values.auth.mode }}
 {{- if eq .Values.auth.mode "none" }}
-⚠  AuthMode=none means anyone reachable on the HTTP port can mint
-   enrollment tokens, quarantine instances, and read audit logs.
-   This is fine for cluster-internal loopback; for any other deploy
-   set `auth.mode=oidc` and configure `auth.oidc.*`.
+{{- if include "mcpg-cp.httpLoopback" . }}
+   There is no sign-in, so the HTTP port binds 127.0.0.1 in the pod and
+   only `kubectl port-forward` reaches it. For other people, set
+   `auth.mode=oidc` and configure `auth.oidc.*`.
+{{- else }}
+⚠  There is no sign-in, and the HTTP port is on the pod address: everybody
+   who reaches it can mint enrollment tokens, quarantine instances and
+   read the audit log. Set `auth.mode=oidc` and configure `auth.oidc.*`.
+{{- end }}
 {{- end }}
 
 DB:        {{ include "mcpg-cp.dbUrl" . }}
-{{- if and (not .Values.postgresql.enabled) (not .Values.externalDatabase.enabled) (not .Values.cp.dbUrl) }}
-{{- if not .Values.persistence.enabled }}
+{{- if and (include "mcpg-cp.localSqlite" .) (not .Values.persistence.enabled) }}
 
-⚠  SQLite running on the pod's ephemeral filesystem; restarts wipe
-   state. Either set `persistence.enabled=true` or point at Postgres.
-{{- end }}
+⚠  SQLite is on an emptyDir: the state goes when the pod is replaced.
+   Set `persistence.enabled=true` or use Postgres to keep it.
 {{- end }}
 
 {{- if .Values.ingress.enabled }}

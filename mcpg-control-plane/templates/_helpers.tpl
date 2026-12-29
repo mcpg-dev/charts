@@ -116,6 +116,81 @@ sqlite:///var/lib/mcpg-cp/state.db?mode=rwc
 {{- end -}}
 
 {{/*
+The names of the variables in extraEnv and extraEnvGroups, each between two
+spaces, so a name can be looked up whole. A value delivered through
+extraEnvFrom is not visible at render time.
+*/}}
+{{- define "mcpg-cp.extraEnvNames" -}}
+{{- $names := list -}}
+{{- range .Values.extraEnv -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- range $group, $entries := .Values.extraEnvGroups -}}
+{{- range $entries -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- end -}}
+{{- printf " %s " (join " " $names | replace "MCPG_CONTROL_PLANE_" "MCPG_CP_") -}}
+{{- end -}}
+
+{{/*
+Non-empty when the HTTP listener binds 127.0.0.1: every request is a platform
+admin with auth.mode none or mock, so only `kubectl port-forward` reaches it.
+cp.allowUnauthenticatedExposure, or one of these variables in extraEnv, puts
+the listener back on the pod address.
+*/}}
+{{- define "mcpg-cp.httpLoopback" -}}
+{{- $env := include "mcpg-cp.extraEnvNames" . -}}
+{{- if and (has .Values.auth.mode (list "none" "mock")) (not .Values.cp.allowUnauthenticatedExposure) -}}
+{{- if not (or (contains " MCPG_CP_ALLOW_UNAUTHENTICATED_EXPOSURE " $env) (contains " MCPG_CP_AUTH_MODE " $env) (contains " MCPG_CP_BIND_HTTP " $env)) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Non-empty when the server keeps its state in SQLite under /var/lib/mcpg-cp:
+no Postgres is configured, and no database URL arrives through the extra
+environment.
+*/}}
+{{- define "mcpg-cp.localSqlite" -}}
+{{- if not (or .Values.cp.dbUrl .Values.postgresql.enabled .Values.externalDatabase.enabled) -}}
+{{- if .Values.persistence.enabled -}}
+true
+{{- else if not (or .Values.cp.assumeExternalDbUrl .Values.extraEnvFrom (contains " MCPG_CP_DB_URL " (include "mcpg-cp.extraEnvNames" .))) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A probe of the pod. With the HTTP listener on 127.0.0.1 the kubelet cannot
+reach it, so an httpGet probe becomes the same request from inside the
+container. The images have wget or bash.
+Takes (dict "probe" <probe> "root" $).
+*/}}
+{{- define "mcpg-cp.probe" -}}
+{{- if and .probe.httpGet (include "mcpg-cp.httpLoopback" .root) -}}
+{{- $port := .root.Values.service.http.targetPort | int -}}
+{{- $path := .probe.httpGet.path -}}
+exec:
+  command:
+    - /bin/sh
+    - -c
+    - |
+      if command -v wget >/dev/null; then
+        exec wget -q -T 4 -O /dev/null 'http://127.0.0.1:{{ $port }}{{ $path }}'
+      fi
+      exec bash -c 'exec 3<>/dev/tcp/127.0.0.1/{{ $port }} &&
+        printf "GET {{ $path }} HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 &&
+        read -r _ code _ <&3 && [ "$code" = 200 ]'
+{{ toYaml (mergeOverwrite (dict "timeoutSeconds" 5) (omit .probe "httpGet")) }}
+{{- else -}}
+{{ toYaml .probe }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Non-empty when the chart can see a shared-database configuration that
 supports multiple replicas: a non-sqlite cp.dbUrl, the bundled Postgres
 sub-chart, an external database, or the declaration that a Postgres DSN

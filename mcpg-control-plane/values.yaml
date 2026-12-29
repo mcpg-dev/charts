@@ -119,8 +119,8 @@ cp:
   # Database URL. Empty string ⇒ chart auto-derives:
   #   - postgresql.enabled=true → postgres://... pointing at the
   #     bundled subchart (or `externalDatabase` when set).
-  #   - otherwise, SQLite under /var/lib/mcpg-cp/state.db (use
-  #     `persistence.enabled=true` for durability).
+  #   - otherwise, SQLite under /var/lib/mcpg-cp/state.db, on an emptyDir
+  #     that goes with the pod (use `persistence.enabled=true` for a PVC).
   dbUrl: ""
 
   # Declares that a Postgres MCPG_CP_DB_URL is delivered out-of-band via
@@ -130,6 +130,12 @@ cp:
   # replicaCount > 1 shared-database guard and get the RollingUpdate
   # strategy. Never set it on a sqlite install.
   assumeExternalDbUrl: false
+
+  # With auth.mode none or mock every request is a platform admin, so the HTTP
+  # listener binds 127.0.0.1 in the pod and only `kubectl port-forward` reaches
+  # it. Set this to true to put it on the pod address without a sign-in: then
+  # everybody who reaches the Service is a platform admin.
+  allowUnauthenticatedExposure: false
 
   # gRPC TLS for the gateway↔CP channel. The CP mints its own CA at first
   # boot; a self-hosted agent fetches it via /v1/ca-cert.pem.
@@ -251,7 +257,8 @@ persistence:
   size: 1Gi
 
 # -----------------------------------------------------------------------------
-# Probes.
+# Probes. While the HTTP listener binds 127.0.0.1 (auth.mode none or mock) the
+# chart renders an httpGet probe as an exec probe with the same path.
 # -----------------------------------------------------------------------------
 livenessProbe:
   httpGet:
@@ -338,6 +345,22 @@ postgresql:
     persistence:
       enabled: true
       size: 8Gi
+    initdb:
+      # The tables have row-level security per organization. `mcpg_bg` is the
+      # role for the few reads that cross organizations: the use of an
+      # enrollment token and the lookup at a sign-in. It has the rights of the
+      # main role and its password. The scripts run once, when the database is
+      # empty; see "The second database role" in README.md for an older one.
+      scripts:
+        10-mcpg-bg-role.sh: |
+          PGPASSWORD="$POSTGRESQL_POSTGRES_PASSWORD" \
+          MCPG_MAIN_ROLE="$POSTGRESQL_USERNAME" MCPG_BG_PASSWORD="$POSTGRESQL_PASSWORD" \
+            psql -v ON_ERROR_STOP=1 -U postgres -d "$POSTGRESQL_DATABASE" <<'SQL'
+          \getenv main_role MCPG_MAIN_ROLE
+          \getenv bg_password MCPG_BG_PASSWORD
+          CREATE ROLE mcpg_bg LOGIN NOSUPERUSER BYPASSRLS PASSWORD :'bg_password';
+          GRANT :"main_role" TO mcpg_bg;
+          SQL
 
 # When `postgresql.enabled=false` you can still point the CP at an
 # external Postgres by filling these in. `dbUrl` takes precedence.

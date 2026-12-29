@@ -11,6 +11,7 @@ Installs the MCPG Kubernetes operator into a cluster.
 > enable cert-manager (recommended) or pre-provision the `tls.secretName`
 > Secret.
 
+<!-- install-test -->
 ```bash
 helm install mcpg-operator oci://ghcr.io/mcpg-dev/charts/mcpg-operator \
   --namespace mcpg-system \
